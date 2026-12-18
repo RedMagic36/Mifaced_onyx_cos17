@@ -1,0 +1,66 @@
+# MiFace / MiTEE runtime integration.
+#
+# mifaced runs as the stock hal_allocator_default domain (its binary is
+# labelled hal_allocator_default_exec). tee-supplicant runs as the stock tee
+# domain (its binary is labelled tee_exec). The MiTEE VM launcher is the stock
+# disabled product service vendor.qvirtservice_rs, which product policy already
+# allows init to start.
+
+on post-fs-data
+    # Face HAL data dir (matches the original post-fs-data setup).
+    mkdir /data/vendor/face 0775 system system
+    # tee-supplicant shared memory staging and VM state.
+    mkdir /data/vendor/mitee 0770 root system
+    mkdir /data/vendor/mitee/sfs_data 0770 root system
+    # MiTEE persistent VM data.
+    mkdir /mnt/vendor/persist/mitee 0770 root system
+    mkdir /mnt/vendor/persist/mitee/data 0770 root system
+
+    restorecon_recursive /data/vendor/face
+    restorecon_recursive /data/vendor/mitee
+    restorecon_recursive /mnt/vendor/persist/mitee
+
+    # Start the VM launcher before tee-supplicant needs it. Use the patched
+    # /odm copy so qvirt can find qcrosvm on this port (no /system_ext/bin).
+    start vendor.qvirtservice_rs_odm
+
+on boot
+    # Point the kernel firmware loader at the MiTEE VM image while it boots.
+    write /sys/module/firmware_class/parameters/path /vendor/firmware_mnt/image/oemvm/boot
+    # The MiTEE driver creates /dev/tee0 as root-only. Client TEE calls from
+    # mifaced run as the system user (group system), so grant group access.
+    chown root system /dev/tee0
+    chmod 0660 /dev/tee0
+    start tee-supplicant
+
+on property:vendor.mitee_vm.boot_completed=1
+    # The VM booted: restore the normal firmware search path and start the
+    # face HAL. init restarts mifaced automatically if it exits.
+    write /sys/module/firmware_class/parameters/path /odm/firmware/o10u
+    chown root system /dev/tee0
+    chmod 0660 /dev/tee0
+    start mifaced
+
+on property:sys.boot_completed=1
+    # Fallback: never leave the firmware loader pointed at the VM image.
+    write /sys/module/firmware_class/parameters/path /odm/firmware/o10u
+
+service vendor.qvirtservice_rs_odm /odm/bin/vendor.qti.qvirt-service_rs
+    class hal
+    user root
+    group root
+    disabled
+
+service tee-supplicant /odm/bin/tee-supplicant
+    class late_start
+    user root
+    group root system
+    seclabel u:r:tee:s0
+    disabled
+
+service mifaced /odm/bin/hw/mifaced
+    class hal
+    user system
+    group system
+    seclabel u:r:hal_allocator_default:s0
+    disabled
